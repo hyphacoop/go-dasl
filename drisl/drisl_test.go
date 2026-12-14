@@ -26,6 +26,14 @@ type daslTestCase struct {
 	Data string
 	Tags []string
 	Name string
+	ID   string
+}
+
+// skippedDaslTestIDs are dasl-testing tests that don't apply to Go.
+// Go has no undefined, so decoding it gives nil, which then encodes without error.
+// See https://github.com/hyphacoop/dasl-testing/issues/4
+var skippedDaslTestIDs = []string{
+	"undefined_invalid_out",
 }
 
 func TestDaslJson(t *testing.T) {
@@ -78,7 +86,7 @@ func runTests(t *testing.T, tests []*daslTestCase) {
 		isRelevantTest := slices.ContainsFunc(test.Tags, func(tag string) bool {
 			return tag == "basic" || tag == "dag-cbor" || tag == "dasl-cid"
 		})
-		if !isRelevantTest {
+		if !isRelevantTest || slices.Contains(skippedDaslTestIDs, test.ID) {
 			continue
 		}
 		testData := hexDecode(test.Data)

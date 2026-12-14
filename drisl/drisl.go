@@ -311,6 +311,7 @@ func (opts DecOptions) DecMode() (DecMode, error) {
 		MaxMapPairs:        opts.MaxMapPairs,
 		Int64RangeOnly:     opts.Int64RangeOnly,
 		NoFloats:           opts.NoFloats,
+		NoNegativeZero:     true,
 		ExtraReturnErrors:  extra,
 	}
 	if opts.UseRawCid {
@@ -430,6 +431,7 @@ func (opts EncOptions) EncMode() (EncMode, error) {
 		TagsMd:           cbor.TagsLimited,
 		Int64RangeOnly:   opts.Int64RangeOnly,
 		NoFloats:         opts.NoFloats,
+		NoNegativeZero:   true,
 		// I think this is more intuitive
 		OmitEmpty: cbor.OmitEmptyGoValue,
 	}.EncModeWithSharedTags(cidTag)
