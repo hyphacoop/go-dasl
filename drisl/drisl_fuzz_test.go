@@ -3,6 +3,7 @@ package drisl_test
 import (
 	"bytes"
 	"encoding/hex"
+	"math"
 	"math/big"
 	"os"
 	"reflect"
@@ -157,8 +158,8 @@ func treeGenerator() *rapid.Generator[map[string]any] {
 	terminatorGens := []*rapid.Generator[any]{
 		rapid.Bool().AsAny(),
 		rapid.String().AsAny(),
-		rapid.Float64().AsAny(),
-		rapid.Float32().AsAny(),
+		rapid.Float64().Filter(notNegativeZero[float64]).AsAny(),
+		rapid.Float32().Filter(notNegativeZero[float32]).AsAny(),
 		rapid.Byte().AsAny(),
 		rapid.Int8().AsAny(),
 		rapid.Int16().AsAny(),
@@ -310,4 +311,9 @@ func toInt(v reflect.Value) (*big.Int, bool) {
 		return i.SetUint64(v.Uint()), true
 	}
 	return nil, false
+}
+
+// notNegativeZero filters out -0.0, which is forbidden in DRISL.
+func notNegativeZero[T float32 | float64](f T) bool {
+	return f != 0 || !math.Signbit(float64(f))
 }
