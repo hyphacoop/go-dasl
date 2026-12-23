@@ -313,6 +313,7 @@ func (opts DecOptions) DecMode() (DecMode, error) {
 		NoFloats:           opts.NoFloats,
 		NoNegativeZero:     true,
 		ExtraReturnErrors:  extra,
+		FieldNameMatching:  cbor.FieldNameMatchingCaseSensitive,
 	}
 	if opts.UseRawCid {
 		return do.DecModeWithSharedTags(rawCidTag)
