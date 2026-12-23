@@ -20,9 +20,9 @@ var (
 	drislDecMode DecMode
 	validDecMode cbor.DecMode // for Valid
 	drislEncMode EncMode
-	cidTag       cbor.TagSet // For decoding
+	cidTag       cbor.TagSet // For decoding and encoding
 	rawCidTag    cbor.TagSet // For decoding with UseRawCid
-	encCidTag    cbor.TagSet // For encoding
+	encRawCidTag cbor.TagSet // For encoding with AllowRawCid
 	svr          *cbor.SimpleValueRegistry
 	svrUndefined *cbor.SimpleValueRegistry
 )
@@ -86,8 +86,7 @@ func validateRawCidTag(content []byte) error {
 func init() {
 	cidTag = newCidTagSet(reflect.TypeOf(cid.Cid{}), validateCidTag)
 	rawCidTag = newCidTagSet(reflect.TypeOf(cid.RawCid{}), validateRawCidTag)
-	// cid.RawCid can be used to encode non-DASL CIDs, so those can't be rejected
-	encCidTag = newCidTagSet(reflect.TypeOf(cid.Cid{}), validateRawCidTag)
+	encRawCidTag = newCidTagSet(reflect.TypeOf(cid.Cid{}), validateRawCidTag)
 
 	svr = cbor.NewSimpleValueRegistryStrict()
 	svrUndefined = cbor.NewSimpleValueRegistryStrictUndefined()
@@ -472,6 +471,12 @@ type EncOptions struct {
 	// faster, mostly for non-ASCII text. Invalid UTF-8 is invalid DRISL and can't be decoded by
 	// this package, so only use this if your strings are known to be valid.
 	SkipUTF8Check bool
+
+	// AllowRawCid allows encoding CIDs that aren't valid DASL CIDs, by using cid.RawCid or
+	// already encoded data. This can be useful if you are encoding a document for the IPFS
+	// ecosystem. The result isn't valid DRISL, and can only be decoded with
+	// DecOptions.UseRawCid.
+	AllowRawCid bool
 }
 
 // EncMode is the main interface for encoding.
@@ -487,7 +492,7 @@ type EncMode interface {
 
 // EncMode returns an EncMode to encode with the given options.
 func (opts EncOptions) EncMode() (EncMode, error) {
-	return cbor.EncOptions{
+	eo := cbor.EncOptions{
 		// All these options combine to form valid DRISL encoding.
 		Sort:             cbor.SortBytewiseLexical,
 		ShortestFloat:    cbor.ShortestFloatNone,
@@ -508,7 +513,11 @@ func (opts EncOptions) EncMode() (EncMode, error) {
 		EnforceUTF8:      !opts.SkipUTF8Check,
 		// I think this is more intuitive
 		OmitEmpty: cbor.OmitEmptyGoValue,
-	}.EncModeWithSharedTags(encCidTag)
+	}
+	if opts.AllowRawCid {
+		return eo.EncModeWithSharedTags(encRawCidTag)
+	}
+	return eo.EncModeWithSharedTags(cidTag)
 }
 
 // Marshaler is the interface implemented by types that can marshal themselves

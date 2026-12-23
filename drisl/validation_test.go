@@ -2,7 +2,6 @@ package drisl_test
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 
 	"github.com/hyphacoop/cbor/v2"
@@ -175,11 +174,6 @@ func TestMarshalPreEncoded(t *testing.T) {
 	}
 	for _, w := range wrappers {
 		for _, tt := range invalidDrisl {
-			// cid.RawCid is a Marshaler that's allowed to output non-DASL CIDs, so
-			// only the way CIDs are stored is checked when encoding.
-			if strings.HasPrefix(tt.name, "cid bad") || tt.name == "cid too long" || tt.name == "cid only prefix" {
-				continue
-			}
 			t.Run(w.name+"/invalid "+tt.name, func(t *testing.T) {
 				if b, err := drisl.Marshal(w.wrap(hexDecode(tt.data))); err == nil {
 					t.Errorf("got %x, wanted error", b)
@@ -254,14 +248,43 @@ func TestMarshalInvalidValues(t *testing.T) {
 	}
 }
 
-// TestMarshalRawCid tests that non-DASL CIDs can still be encoded by using cid.RawCid.
-func TestMarshalRawCid(t *testing.T) {
-	b, err := drisl.Marshal(cid.RawCid{0x01, 0x70, 0x13, 0x00})
+// TestMarshalNonDaslCid tests that non-DASL CIDs can only be encoded with AllowRawCid, and
+// that malformed CIDs are never allowed.
+func TestMarshalNonDaslCid(t *testing.T) {
+	enc, err := drisl.EncOptions{AllowRawCid: true}.EncMode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := hexDecode("d82a450001701300"); !bytes.Equal(b, want) {
-		t.Errorf("got %x, want %x", b, want)
+	const (
+		dasl    = "01551220" + zeroDigest
+		nonDasl = "01701320" + zeroDigest
+	)
+	tests := []struct {
+		name      string
+		in        any
+		wantValid bool // without AllowRawCid
+		wantRaw   bool // with AllowRawCid
+	}{
+		{"RawCid dasl", cid.RawCid(hexDecode(dasl)), true, true},
+		{"RawCid non-dasl", cid.RawCid(hexDecode(nonDasl)), false, true},
+		{"RawMessage non-dasl", drisl.RawMessage(hexDecode("d82a582500" + nonDasl)), false, true},
+		{"Tag non-dasl", cbor.Tag{Number: drisl.CidTagNumber, Content: hexDecode("00" + nonDasl)}, false, true},
+		{"RawMessage malformed", drisl.RawMessage(hexDecode("d82a4101")), false, false},
+		{"Tag malformed", cbor.Tag{Number: drisl.CidTagNumber, Content: "x"}, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := drisl.Marshal(tt.in); (err == nil) != tt.wantValid {
+				t.Errorf("Marshal: got error %v, want valid = %v", err, tt.wantValid)
+			}
+			b, err := enc.Marshal(tt.in)
+			if (err == nil) != tt.wantRaw {
+				t.Errorf("AllowRawCid: got error %v, want valid = %v", err, tt.wantRaw)
+			}
+			if err == nil && !bytes.HasPrefix(b, hexDecode("d82a582500")) {
+				t.Errorf("AllowRawCid: got %x, want a CID tag", b)
+			}
+		})
 	}
 }
 

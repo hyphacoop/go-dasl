@@ -10,7 +10,8 @@ import (
 // RawCid is an unvalidated CID.
 //
 // It is used to store CID information when decoding non-DASL CIDs from DRISL
-// is enabled. You can also use it to encode non-DASL CIDs.
+// is enabled. You can also use it to encode non-DASL CIDs, if drisl.EncOptions.AllowRawCid
+// is set.
 // Only do this if you are not working in a DASL-compliant ecosystem!
 //
 // It holds the bytes of a binary CID. It is not the same bytes as CID-in-CBOR.

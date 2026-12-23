@@ -93,16 +93,11 @@ func FuzzMarshaler(f *testing.F) {
 	for _, seed := range seeds() {
 		f.Add(seed)
 	}
-	// Marshalers are allowed to output non-DASL CIDs, like cid.RawCid does
-	dec, err := drisl.DecOptions{UseRawCid: true}.DecMode()
-	if err != nil {
-		f.Fatal(err)
-	}
 	f.Fuzz(func(t *testing.T, val []byte) {
 		b, err := drisl.Marshal(marshaler{val})
 		var v any
 		if err == nil {
-			err = dec.Unmarshal(b, &v)
+			err = drisl.Unmarshal(b, &v)
 			// Marshaler is allowed to output things that are too large for the default
 			// unmarshaller. That's not invalid by any spec.
 			if err != nil && !strings.HasPrefix(err.Error(), "cbor: exceeded max") {
@@ -383,12 +378,7 @@ func uncheckedGenerator(depth int) *rapid.Generator[any] {
 
 // checkMarshalUnchecked returns a property that Marshal returns either an error or valid
 // DRISL, no matter what it's given.
-func checkMarshalUnchecked(tb testing.TB) func(*rapid.T) {
-	// It's allowed to encode non-DASL CIDs with cid.RawCid
-	dec, err := drisl.DecOptions{UseRawCid: true}.DecMode()
-	if err != nil {
-		tb.Fatal(err)
-	}
+func checkMarshalUnchecked() func(*rapid.T) {
 	gen := uncheckedGenerator(maxTreeDepth)
 	return func(t *rapid.T) {
 		value := gen.Draw(t, "value")
@@ -397,7 +387,7 @@ func checkMarshalUnchecked(tb testing.TB) func(*rapid.T) {
 			return
 		}
 		var v any
-		err = dec.Unmarshal(b, &v)
+		err = drisl.Unmarshal(b, &v)
 		// Marshaler is allowed to output things that are too large for the default
 		// unmarshaller. That's not invalid by any spec.
 		if err != nil && !strings.HasPrefix(err.Error(), "cbor: exceeded max") {
@@ -407,7 +397,7 @@ func checkMarshalUnchecked(tb testing.TB) func(*rapid.T) {
 }
 
 func FuzzMarshalUnchecked(f *testing.F) {
-	f.Fuzz(rapid.MakeFuzz(checkMarshalUnchecked(f)))
+	f.Fuzz(rapid.MakeFuzz(checkMarshalUnchecked()))
 }
 
 // TestMarshalUnchecked does the same as the fuzz test, but with random values. This is quick
@@ -415,6 +405,6 @@ func FuzzMarshalUnchecked(f *testing.F) {
 func TestMarshalUnchecked(t *testing.T) {
 	// Each check is only 100 values by default, which misses rare combinations
 	for range 200 {
-		rapid.Check(t, checkMarshalUnchecked(t))
+		rapid.Check(t, checkMarshalUnchecked())
 	}
 }

@@ -461,8 +461,12 @@ func TestRawCidUnmarshal(t *testing.T) {
 }
 
 func TestRawCidMarshal(t *testing.T) {
+	enc, err := drisl.EncOptions{AllowRawCid: true}.EncMode()
+	if err != nil {
+		t.Fatal(err)
+	}
 	rc := cid.RawCid(hexDecode("122022ad631c69ee983095b5b8acd029ff94aff1dc6c48837878589a92b90dfea317"))
-	b, err := drisl.Marshal(rc)
+	b, err := enc.Marshal(rc)
 	if err != nil {
 		t.Fatalf("Marshal(RawCid) failed: %v", err)
 	}
