@@ -109,3 +109,22 @@ jobs:
           name: FuzzDecoder
           path: drisl/testdata/fuzz/FuzzDecoder/
           if-no-files-found: ignore
+  fuzz6:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: 'true'
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+      - name: Fuzz unchecked marshal
+        run: go test -fuzz='^FuzzMarshalUnchecked$' -run='^FuzzMarshalUnchecked$' -fuzztime=5m ./drisl
+      - name: Upload failing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FuzzMarshalUnchecked
+          path: drisl/testdata/fuzz/FuzzMarshalUnchecked/
+          if-no-files-found: ignore

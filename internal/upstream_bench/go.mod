@@ -8,9 +8,10 @@ require (
 )
 
 require (
-	github.com/hyphacoop/cbor/v2 v2.0.0-20250827195905-4b6b4a1b5aef // indirect
-	github.com/multiformats/go-varint v0.1.0 // indirect
+	github.com/hyphacoop/cbor/v2 v2.0.0-20261223174745-55286af20b79 // indirect
+	github.com/klauspost/cpuid/v2 v2.0.9 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
+	lukechampine.com/blake3 v1.4.1 // indirect
 )
 
 replace github.com/hyphacoop/go-dasl => ../..

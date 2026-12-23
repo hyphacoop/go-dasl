@@ -109,11 +109,11 @@ func runTests(t *testing.T, tests []*daslTestCase) {
 					t.Errorf("got %x, want %x", b, testData)
 				}
 			})
-			// t.Run(test.Name+"-Valid", func(t *testing.T) {
-			// 	if !drisl.Valid(testData) {
-			// 		t.Errorf("got false, want true")
-			// 	}
-			// })
+			t.Run(test.Name+"-Valid", func(t *testing.T) {
+				if !drisl.Valid(testData) {
+					t.Errorf("got false, want true")
+				}
+			})
 		case "invalid_in":
 			t.Run(test.Name, func(t *testing.T) {
 				var v any
@@ -121,11 +121,11 @@ func runTests(t *testing.T, tests []*daslTestCase) {
 					t.Error("Unmarshal didn't raise an error")
 				}
 			})
-			// t.Run(test.Name+"-Valid", func(t *testing.T) {
-			// 	if drisl.Valid(testData) {
-			// 		t.Errorf("got true, want false")
-			// 	}
-			// })
+			t.Run(test.Name+"-Valid", func(t *testing.T) {
+				if drisl.Valid(testData) {
+					t.Errorf("got true, want false")
+				}
+			})
 		case "invalid_out":
 			t.Run(test.Name, func(t *testing.T) {
 				// Decode data with neutral CBOR decoder, then confirm it cannot be
@@ -139,11 +139,11 @@ func runTests(t *testing.T, tests []*daslTestCase) {
 					t.Error("Marshal didn't raise an error")
 				}
 			})
-			// t.Run(test.Name+"-Valid", func(t *testing.T) {
-			// 	if drisl.Valid(testData) {
-			// 		t.Errorf("got true, want false")
-			// 	}
-			// })
+			t.Run(test.Name+"-Valid", func(t *testing.T) {
+				if drisl.Valid(testData) {
+					t.Errorf("got true, want false")
+				}
+			})
 		default:
 			panic(fmt.Errorf("unknown test type '%s'", test.Type))
 		}

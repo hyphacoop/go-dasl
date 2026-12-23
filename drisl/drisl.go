@@ -7,7 +7,9 @@ package drisl
 
 import (
 	"crypto/sha256"
+	"errors"
 	"io"
+	"math"
 	"reflect"
 
 	"github.com/hyphacoop/cbor/v2"
@@ -16,9 +18,11 @@ import (
 
 var (
 	drislDecMode DecMode
+	validDecMode cbor.DecMode // for Valid
 	drislEncMode EncMode
-	cidTag       cbor.TagSet
-	rawCidTag    cbor.TagSet
+	cidTag       cbor.TagSet // For decoding
+	rawCidTag    cbor.TagSet // For decoding with UseRawCid
+	encCidTag    cbor.TagSet // For encoding
 	svr          *cbor.SimpleValueRegistry
 	svrUndefined *cbor.SimpleValueRegistry
 )
@@ -26,34 +30,82 @@ var (
 // CidTagNumber is the number of the tag used to encode a CID in CBOR.
 const CidTagNumber = 42
 
-func init() {
-	cidTag = cbor.NewTagSet()
-	err := cidTag.Add(
-		cbor.TagOptions{EncTag: cbor.EncTagRequired, DecTag: cbor.DecTagRequired},
-		reflect.TypeOf(cid.Cid{}),
+func newCidTagSet(contentType reflect.Type, validate func([]byte) error) cbor.TagSet {
+	tags := cbor.NewTagSet()
+	err := tags.Add(
+		cbor.TagOptions{
+			EncTag:   cbor.EncTagRequired,
+			DecTag:   cbor.DecTagRequired,
+			Validate: validate,
+		},
+		contentType,
 		CidTagNumber,
 	)
 	if err != nil {
 		panic(err)
 	}
+	return tags
+}
 
-	rawCidTag = cbor.NewTagSet()
-	err = rawCidTag.Add(
-		cbor.TagOptions{EncTag: cbor.EncTagRequired, DecTag: cbor.DecTagRequired},
-		reflect.TypeOf(cid.RawCid{}),
-		CidTagNumber,
+// cidTagBytes returns the binary CID from the encoded content of a CID tag.
+// It only checks how the CID is stored, not the CID itself.
+func cidTagBytes(content []byte) ([]byte, error) {
+	const (
+		majorTypeMask       = 0b111_00000
+		majorTypeByteString = 0b010_00000
 	)
-	if err != nil {
-		panic(err)
+	if content[0]&majorTypeMask != majorTypeByteString {
+		return nil, errors.New("invalid cid: tag content is not a byte string")
 	}
+	// The content is known to be well-formed, so only the size of the length is needed
+	headLen := 1
+	if info := content[0] &^ majorTypeMask; info >= 24 {
+		headLen += 1 << (info - 24)
+	}
+	data := content[headLen:]
+	if len(data) == 0 || data[0] != 0x00 {
+		return nil, errors.New("invalid cid: tag content doesn't start with 0x00")
+	}
+	return data[1:], nil
+}
+
+func validateCidTag(content []byte) error {
+	b, err := cidTagBytes(content)
+	if err != nil {
+		return err
+	}
+	_, err = cid.NewCidFromBytes(b)
+	return err
+}
+
+func validateRawCidTag(content []byte) error {
+	_, err := cidTagBytes(content)
+	return err
+}
+
+func init() {
+	cidTag = newCidTagSet(reflect.TypeOf(cid.Cid{}), validateCidTag)
+	rawCidTag = newCidTagSet(reflect.TypeOf(cid.RawCid{}), validateRawCidTag)
+	// cid.RawCid can be used to encode non-DASL CIDs, so those can't be rejected
+	encCidTag = newCidTagSet(reflect.TypeOf(cid.Cid{}), validateRawCidTag)
 
 	svr = cbor.NewSimpleValueRegistryStrict()
 	svrUndefined = cbor.NewSimpleValueRegistryStrictUndefined()
 
+	var err error
 	drislDecMode, err = DecOptions{}.DecMode()
 	if err != nil {
 		panic(err)
 	}
+	dm, err := DecOptions{
+		MaxNestedLevels:  65535,
+		MaxArrayElements: math.MaxInt32,
+		MaxMapPairs:      math.MaxInt32,
+	}.DecMode()
+	if err != nil {
+		panic(err)
+	}
+	validDecMode = dm.(cbor.DecMode)
 	drislEncMode, err = EncOptions{}.EncMode()
 	if err != nil {
 		panic(err)
@@ -220,11 +272,17 @@ func NewDecoder(r io.Reader) *cbor.Decoder {
 	return drislDecMode.NewDecoder(r)
 }
 
-// func Valid(data []byte) bool {
-// 	// XXX: this is correct but inefficient
-// 	var v any
-// 	return drislDecMode.Unmarshal(data, &v) == nil
-// }
+// Valid reports whether data is a single valid DRISL item, with no extra data after it.
+// It doesn't decode the data, so it's faster than Unmarshal.
+//
+// The limits in DecOptions aren't part of DRISL, so Valid uses the highest ones possible. This
+// means Unmarshal can still reject valid data for being too large or too deeply nested. Data
+// with more than 65535 nested levels is always reported as invalid.
+//
+// To validate using specific options, or to get an error, Unmarshal into a RawMessage.
+func Valid(data []byte) bool {
+	return validDecMode.Wellformed(data) == nil
+}
 
 // DecOptions specifies decoding options.
 type DecOptions struct {
@@ -320,6 +378,7 @@ func (opts DecOptions) DecMode() (DecMode, error) {
 		Int64RangeOnly:     opts.Int64RangeOnly,
 		NoFloats:           opts.NoFloats,
 		NoNegativeZero:     true,
+		EnforceUTF8:        true,
 		ExtraReturnErrors:  extra,
 		FieldNameMatching:  fieldMatching,
 	}
@@ -408,6 +467,11 @@ type EncOptions struct {
 
 	// NoFloats disallows floats entirely.
 	NoFloats bool
+
+	// SkipUTF8Check allows encoding text strings that aren't valid UTF-8. This makes encoding
+	// faster, mostly for non-ASCII text. Invalid UTF-8 is invalid DRISL and can't be decoded by
+	// this package, so only use this if your strings are known to be valid.
+	SkipUTF8Check bool
 }
 
 // EncMode is the main interface for encoding.
@@ -441,9 +505,10 @@ func (opts EncOptions) EncMode() (EncMode, error) {
 		Int64RangeOnly:   opts.Int64RangeOnly,
 		NoFloats:         opts.NoFloats,
 		NoNegativeZero:   true,
+		EnforceUTF8:      !opts.SkipUTF8Check,
 		// I think this is more intuitive
 		OmitEmpty: cbor.OmitEmptyGoValue,
-	}.EncModeWithSharedTags(cidTag)
+	}.EncModeWithSharedTags(encCidTag)
 }
 
 // Marshaler is the interface implemented by types that can marshal themselves
