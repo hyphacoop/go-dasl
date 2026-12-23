@@ -46,6 +46,7 @@ func (ru *URL) FetchWithClient(client *http.Client) (io.ReadCloser, error) {
 
 	// Collect request results
 	type ret struct {
+		idx  int // Index into ru.Hints
 		resp *http.Response
 		err  error
 	}
@@ -60,21 +61,21 @@ func (ru *URL) FetchWithClient(client *http.Client) (io.ReadCloser, error) {
 		go func() {
 			req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("https://%s/.well-known/rasl/%s", hint, cidStr), nil)
 			if err != nil {
-				retCh <- ret{nil, err}
+				retCh <- ret{i, nil, err}
 				return
 			}
 			resp, err := client.Do(req)
-			retCh <- ret{resp, err}
+			retCh <- ret{i, resp, err}
 		}()
 	}
 
-	i := 0
+	i := 0 // Number of results received
 	var body io.ReadCloser
 	for r := range retCh {
 		if r.err == nil && r.resp.StatusCode == 200 {
 			// One hint succeeded, continue with this one only
 			for j := range cancelers {
-				if i == j {
+				if j == r.idx {
 					continue
 				}
 				cancelers[j]()

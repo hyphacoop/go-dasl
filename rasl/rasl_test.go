@@ -183,3 +183,35 @@ func TestParseHintValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestURL_EscapedPathRoundTrip(t *testing.T) {
+	const base = "rasl://bafkreifn5yxi7nkftsn46b6x26grda57ict7md2xuvfbsgkiahe2e7vnq4"
+	tests := []struct {
+		in   string
+		path string
+	}{
+		{"/a%3Fb", "/a?b"},
+		{"/a%23b", "/a#b"},
+		{"/a%25b", "/a%b"},
+		{"/a%2541", "/a%41"},
+		{"/a%20b", "/a b"},
+		{"/caf%C3%A9", "/café"},
+		{"/a;b", "/a;b"},
+		{"/a/b.html", "/a/b.html"},
+		{"/a%3Fb?hint=example.com", "/a?b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			u, err := rasl.Parse(base + tt.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.Path != tt.path {
+				t.Errorf("got path %q, want %q", u.Path, tt.path)
+			}
+			if got := u.String(); got != base+tt.in {
+				t.Errorf("got %q, want %q", got, base+tt.in)
+			}
+		})
+	}
+}

@@ -62,7 +62,11 @@ func RedirectHandler(redirects map[string]string) http.Handler {
 // This will result in status code 404.
 // Otherwise, errors are returned over HTTP with status code 500.
 //
-// If the returned io.Reader also implements Close, it will be closed after all data is sent.
+// If reading fails after some data has been sent, the handler panics with http.ErrAbortHandler
+// to abort the connection, so that the client doesn't mistake it for a complete response.
+//
+// If the returned io.Reader also implements Close, it will always be closed, even if
+// sending the data fails partway.
 // This makes returning files and other Closers safe, although note errors when closing
 // cannot be handled.
 //
@@ -92,17 +96,21 @@ func FuncHandler(f func(cid.Cid) (io.Reader, error)) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		if closer, ok := reader.(io.Closer); ok {
+			defer closer.Close()
+		}
 
 		// Spec requires forcing this to prevent smuggling extra info
 		w.Header().Add("Content-Type", "application/octet-stream")
 
-		if _, err := io.Copy(w, reader); err != nil {
-			// Unfortunately some data might already be written at this point
+		if n, err := io.Copy(w, reader); err != nil {
+			if n > 0 {
+				// The 200 status can't be changed anymore, so abort the connection.
+				// Otherwise the client would see a complete response.
+				panic(http.ErrAbortHandler)
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
-		}
-		if closer, ok := reader.(io.Closer); ok {
-			closer.Close()
 		}
 	})
 }
@@ -144,9 +152,8 @@ func CidDirectoryHandler(dir string) http.Handler {
 // DirectoryHandler recursively hashes all the files in a directory so they can be requested by CID over RASL.
 // If the hash digest matches, that file will be opened and written back to the client.
 //
-// Directory hashing only occurs once when this function is called, so editing,
-// renaming, moving, or deleting those files will
-// result in errors. Altering the directory while this function is hashing it can cause errors.
+// Directory hashing only occurs once when this function is called. Files are assumed to be static,
+// and edits are not tracked. Altering the directory while this function is hashing it can cause errors.
 //
 // Files are read in parallel. An error is returned if there is any issue reading files
 // in the initial hashing period.
@@ -159,7 +166,6 @@ func DirectoryHandler(dir string, hashBlake3 bool) (http.Handler, error) {
 	// Which I give myself permission to reuse under the license in this repo
 
 	var wg sync.WaitGroup
-	errCh := make(chan error, 16)
 	pathCh := make(chan string)
 
 	type ret struct {
@@ -168,7 +174,9 @@ func DirectoryHandler(dir string, hashBlake3 bool) (http.Handler, error) {
 		path         string
 	}
 	retCh := make(chan ret, 16)
-	ctx, cancel := context.WithCancel(context.Background())
+	// The first error is stored as the cancellation cause, and stops all goroutines
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
 
 	// Launch workers, waiting for paths
 	for i := 0; i < runtime.NumCPU(); i++ {
@@ -188,7 +196,7 @@ func DirectoryHandler(dir string, hashBlake3 bool) (http.Handler, error) {
 
 					f, err := os.Open(filepath.Join(dir, path))
 					if err != nil {
-						errCh <- err
+						cancel(err)
 						return
 					}
 					// Close f manually so that files aren't left open while the loop runs
@@ -207,12 +215,13 @@ func DirectoryHandler(dir string, hashBlake3 bool) (http.Handler, error) {
 					}
 					_, err = io.Copy(w, f)
 					if err != nil {
-						errCh <- err
+						f.Close()
+						cancel(err)
 						return
 					}
 					err = f.Close()
 					if err != nil {
-						errCh <- err
+						cancel(err)
 						return
 					}
 
@@ -224,17 +233,24 @@ func DirectoryHandler(dir string, hashBlake3 bool) (http.Handler, error) {
 					if hashBlake3 {
 						r.digestBlake3 = hasherBlake3.Sum(nil)
 					}
-					retCh <- r
+					select {
+					case retCh <- r:
+					case <-ctx.Done():
+						return
+					}
 				}
 			}
 		}()
 	}
 
 	// Distribute file paths to workers
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
+		defer close(pathCh)
 		fs.WalkDir(os.DirFS(dir), ".", func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				errCh <- err
+				cancel(err)
 				return err // Stop
 			}
 			if d.IsDir() {
@@ -244,45 +260,34 @@ func DirectoryHandler(dir string, hashBlake3 bool) (http.Handler, error) {
 				// Some sort of special file
 				return nil
 			}
-			pathCh <- path
-			return nil
+			select {
+			case pathCh <- path:
+				return nil
+			case <-ctx.Done():
+				return fs.SkipAll
+			}
 		})
-		close(pathCh)
 	}()
 
-	// Signal when all workers are done with no errors
+	// No more results can be sent once all goroutines are done
 	go func() {
 		wg.Wait()
-		errCh <- nil
+		close(retCh)
 	}()
 
 	// Process worker results
 	cidPaths := make(map[string]string)
-outer:
-	for {
-		select {
-		case err := <-errCh:
-			if err == nil {
-				// All workers done without errors
-				break outer
-			} else {
-				// One worker had an error, stop all of them
-				cancel()
-				return nil, err
-			}
-		case r := <-retCh:
-			c, _ := cid.NewCidFromInfo(cid.CodecRaw, cid.HashTypeSha256, [32]byte(r.digestSha256))
+	for r := range retCh {
+		c, _ := cid.NewCidFromInfo(cid.CodecRaw, cid.HashTypeSha256, [32]byte(r.digestSha256))
+		cidPaths[c.String()] = r.path
+		if hashBlake3 {
+			c, _ := cid.NewCidFromInfo(cid.CodecRaw, cid.HashTypeBlake3, [32]byte(r.digestBlake3))
 			cidPaths[c.String()] = r.path
-			if hashBlake3 {
-				c, _ := cid.NewCidFromInfo(cid.CodecRaw, cid.HashTypeBlake3, [32]byte(r.digestBlake3))
-				cidPaths[c.String()] = r.path
-			}
 		}
 	}
-
-	// To reach this point, all workers must have completed
-	// But for safety, and to silence go vet, cancel them anyway
-	cancel()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
 
 	// Create handler
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

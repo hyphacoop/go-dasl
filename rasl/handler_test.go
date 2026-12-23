@@ -2,11 +2,14 @@ package rasl_test
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hyphacoop/go-dasl/cid"
@@ -255,5 +258,88 @@ func TestHandlers_DrislCid(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// failingReader returns some data and then an error, and records whether it was closed.
+type failingReader struct {
+	data   io.Reader
+	closed bool
+}
+
+func (fr *failingReader) Read(p []byte) (int, error) {
+	n, err := fr.data.Read(p)
+	if err == io.EOF {
+		err = errors.New("storage failure")
+	}
+	return n, err
+}
+
+func (fr *failingReader) Close() error {
+	fr.closed = true
+	return nil
+}
+
+func TestFuncHandler_ClosesReaderOnCopyError(t *testing.T) {
+	for _, data := range []string{"", "partial"} {
+		reader := &failingReader{data: strings.NewReader(data)}
+		handler := rasl.FuncHandler(func(cid.Cid) (io.Reader, error) {
+			return reader, nil
+		})
+
+		req := httptest.NewRequest("GET", "/.well-known/rasl/"+cid.HashBytes([]byte("test")).String(), nil)
+		func() {
+			defer func() {
+				if r := recover(); r != nil && r != http.ErrAbortHandler {
+					panic(r)
+				}
+			}()
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+		}()
+
+		if !reader.closed {
+			t.Errorf("data %q: reader was not closed after a failed copy", data)
+		}
+	}
+}
+
+func TestFuncHandler_ReadError(t *testing.T) {
+	get := func(t *testing.T, data string) (int, string, error) {
+		t.Helper()
+		server := httptest.NewServer(rasl.FuncHandler(func(cid.Cid) (io.Reader, error) {
+			return &failingReader{data: strings.NewReader(data)}, nil
+		}))
+		defer server.Close()
+
+		resp, err := http.Get(server.URL + "/.well-known/rasl/" + cid.HashBytes([]byte("test")).String())
+		if err != nil {
+			return 0, "", err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body), err
+	}
+
+	t.Run("before any data", func(t *testing.T) {
+		status, _, err := get(t, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != http.StatusInternalServerError {
+			t.Errorf("got status %d, want 500", status)
+		}
+	})
+
+	// Small responses are buffered by the server, large ones are partly sent before the error
+	for _, size := range []int{10, 1_000_000} {
+		t.Run(fmt.Sprintf("after %d bytes", size), func(t *testing.T) {
+			_, body, err := get(t, strings.Repeat("a", size))
+			if err == nil {
+				t.Error("client saw a complete response, want an error")
+			}
+			if strings.Contains(body, "storage failure") {
+				t.Error("error text was added to the body")
+			}
+		})
 	}
 }

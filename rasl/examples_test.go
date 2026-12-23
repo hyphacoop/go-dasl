@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/hyphacoop/go-dasl/cid"
 	"github.com/hyphacoop/go-dasl/rasl"
@@ -161,7 +162,7 @@ func ExampleURL_FetchWithClient() {
 
 	// Create a custom HTTP client with timeout
 	client := &http.Client{
-		Timeout: 30, // 30 second timeout
+		Timeout: 30 * time.Second,
 	}
 
 	reader, err := raslURL.FetchWithClient(client)

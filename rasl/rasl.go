@@ -29,7 +29,7 @@ type URL struct {
 	// Do not modify Hints while fetching data.
 	Hints []string
 
-	// Path is the optional URL path.
+	// Path is the optional URL path, without any percent-encoding.
 	// This can be used if the CID resolves to MASL data.
 	Path string
 }
@@ -77,7 +77,7 @@ func (ru *URL) String() string {
 	var sb strings.Builder
 	sb.WriteString("rasl://")
 	sb.WriteString(ru.Cid.String())
-	sb.WriteString(ru.Path)
+	sb.WriteString((&url.URL{Path: ru.Path}).EscapedPath())
 	if len(ru.Hints) > 0 {
 		sb.WriteByte('?')
 		query := url.Values{"hint": ru.Hints}
