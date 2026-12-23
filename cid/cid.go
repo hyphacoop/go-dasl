@@ -181,7 +181,7 @@ func NewCidFromString(s string) (Cid, error) {
 	}
 	b, err := multibaseBase32.DecodeString(s[1:])
 	if err != nil {
-		return Cid{}, err
+		return Cid{}, &ForbiddenCidError{err.Error()}
 	}
 	return NewCidFromBytes(b)
 }

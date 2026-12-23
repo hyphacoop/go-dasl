@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"testing"
@@ -218,5 +219,22 @@ func TestDefined(t *testing.T) {
 func TestVerifyBytes(t *testing.T) {
 	if !cid.HashBytes([]byte("foo")).VerifyBytes([]byte("foo")) {
 		t.Errorf("HashBytes -> VerifyBytes is broken")
+	}
+}
+
+func TestErrors(t *testing.T) {
+	var fce *cid.ForbiddenCidError
+
+	_, err := cid.NewCidFromString("")
+	if !errors.As(err, &fce) {
+		t.Fatalf("expected ForbiddenCidError for empty string")
+	}
+	_, err = cid.NewCidFromString("bafkreifn5yxi7nkftsn46b6x26grda57ict7md2x..................")
+	if !errors.As(err, &fce) {
+		t.Fatalf("expected ForbiddenCidError for non-base32 data")
+	}
+	_, err = cid.NewCidFromString("88fkreifn5yxi7nkftsn46b6x26grda57ict7md2xuvfbsgkiahe2e7vnq4")
+	if !errors.As(err, &fce) {
+		t.Fatalf("expected ForbiddenCidError for unexpected prefix")
 	}
 }
