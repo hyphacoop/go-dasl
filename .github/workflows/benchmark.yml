@@ -65,7 +65,9 @@ jobs:
 
       - name: Comment PR with benchmark results
         uses: marocchino/sticky-pull-request-comment@v2
-        if: github.event_name == 'pull_request'
+        # The token for PRs from forks is read-only, so commenting would fail.
+        # The results are still available in the job summary.
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         with:
           recreate: true
           path: benchmark_report.md
