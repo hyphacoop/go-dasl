@@ -79,13 +79,22 @@ Documents can be validated using the Valid() method, which checks:
 # Encoding
 
 MASL documents are encoded using DRISL (dag-cbor). All fields use omitempty
-or omitzero to minimize encoding size. Unknown attributes are stored in the
-Attributes map and preserved during roundtrip encoding.
+or omitzero to minimize encoding size. Unknown attributes of documents and resources
+are stored in the Attributes map and preserved during roundtrip encoding.
 
-There are two exceptions, as MASL requires these headers to be ignored. They are removed
-when decoding, so re-encoding such a document changes its CID:
+Decoding a document and then encoding it again doesn't always result in the same CID.
+
+MASL requires some fields to be ignored, so they are removed when decoding:
   - content-encoding, which MASL doesn't support
   - sourcemap, if it doesn't reference another resource in the document
+
+Unknown fields in icons and screenshots are also removed. This includes type, which MASL
+requires to be ignored there.
+
+Well-known fields can also change when encoding:
+  - Fields with an empty value (like "", null, or an empty array or map) are omitted, except
+    for empty roots
+  - Icons and screenshots without a src, which are invalid in bundle mode, get an empty one
 */
 package masl
 
