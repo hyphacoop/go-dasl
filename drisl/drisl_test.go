@@ -598,3 +598,43 @@ func TestDecoder(t *testing.T) {
 		t.Errorf("Decode(0x01) = %v, %v", v, err)
 	}
 }
+
+func TestFieldCaseSensitive(t *testing.T) {
+	dec, _ := drisl.DecOptions{DisallowUnknownFields: true}.DecMode()
+
+	var v struct {
+		Upper int `cbor:"UPPER"`
+		Lower int `cbor:"lower"`
+		Mixed int `cbor:"mIxEd"`
+	}
+
+	good := map[string]int{
+		"UPPER": 1,
+		"lower": 1,
+		"mIxEd": 1,
+	}
+
+	g, err := drisl.Marshal(good)
+	if err != nil {
+		t.Fail()
+	}
+	if err := dec.Unmarshal(g, &v); err != nil {
+		t.Errorf("%s", err)
+	}
+
+	bad := []map[string]int{
+		map[string]int{"Upper": 1},
+		map[string]int{"Lower": 1},
+		map[string]int{"Mixed": 1},
+	}
+
+	for _, m := range bad {
+		b, err := drisl.Marshal(m)
+		if err != nil {
+			t.Fail()
+		}
+		if err := dec.Unmarshal(b, &v); err == nil {
+			t.Errorf("expected case sensitivity failure")
+		}
+	}
+}
