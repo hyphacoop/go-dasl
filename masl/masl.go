@@ -71,9 +71,10 @@ Documents can be validated using the Valid() method, which checks:
   - AT type must be empty or "ing.dasl.masl"
   - Bundle mode: resource paths must start with "/"
   - Bundle mode: all resources must have Src CID
-  - Bundle mode: speculation-rules must reference existing resources
+  - Bundle mode: speculation-rules of each resource must reference another existing resource
   - Bundle mode: icon/screenshot src is required and must reference existing resources
   - Single mode: icons/screenshots cannot have src references
+  - Single mode: speculation-rules must be empty
 
 # Encoding
 
@@ -216,6 +217,9 @@ type plainResource Resource
 //
 // Use drisl.Unmarshal instead of calling this directly, otherwise there are effectively
 // no limits on nesting or the size of arrays and maps.
+//
+// The data is always decoded as strict DRISL, so the UseRawCid and AllowUndefined options in
+// drisl.DecOptions have no effect.
 func (r *Resource) UnmarshalCBOR(b []byte) error {
 	res := plainResource(*r)
 	if err := decMode.Unmarshal(b, &res); err != nil {
@@ -313,6 +317,9 @@ type plainDocument struct {
 //
 // Use drisl.Unmarshal instead of calling this directly, otherwise there are effectively
 // no limits on nesting or the size of arrays and maps.
+//
+// The data is always decoded as strict DRISL, so the UseRawCid and AllowUndefined options in
+// drisl.DecOptions have no effect.
 func (d *Document) UnmarshalCBOR(b []byte) error {
 	doc := plainDocument{
 		plainResource: plainResource(d.Resource),
@@ -385,13 +392,17 @@ func (d *Document) IsBundle() bool {
 //   - All resource paths must start with "/"
 //   - All resource paths must be non-empty
 //   - All resources must have a defined Src CID
-//   - SpeculationRules fields must reference existing resources in the Resources map
+//   - SpeculationRules fields of resources must reference another resource in the Resources map
 //   - Icon Src fields are required and must reference existing resources in the Resources map
 //   - Screenshot Src fields are required and must reference existing resources in the Resources map
+//
+// In bundle mode, MASL requires ignoring HTTP headers on the document itself, and app manifest
+// fields (like icons) on resources. So these don't affect validity.
 //
 // Single Mode Validation:
 //   - Icon Src fields must be empty (no Resources map to reference)
 //   - Screenshot Src fields must be empty (no Resources map to reference)
+//   - SpeculationRules must be empty (no Resources map to reference)
 //
 // A Sourcemap that doesn't reference an existing resource does not make the document
 // invalid, but it must be ignored. Decoding a document already removes these.
@@ -445,7 +456,7 @@ func (d *Document) validateBundle() bool {
 		}
 
 		// Validate HTTP header references within this resource
-		if !d.validateResourceReferences(resource) {
+		if !d.validateResourceReferences(path, resource) {
 			return false
 		}
 	}
@@ -455,6 +466,11 @@ func (d *Document) validateBundle() bool {
 }
 
 func (d *Document) validateSingle() bool {
+	// Speculation rules must be another resource, but there's no resources map
+	if d.SpeculationRules != "" {
+		return false
+	}
+
 	// Single mode: app manifest icons/screenshots should not reference paths
 	// since there's no resources map to resolve them against
 	for _, icon := range d.Icons {
@@ -472,9 +488,13 @@ func (d *Document) validateSingle() bool {
 	return true
 }
 
-func (d *Document) validateResourceReferences(resource *Resource) bool {
+func (d *Document) validateResourceReferences(path string, resource *Resource) bool {
 	// Validate speculation-rules references
 	if resource.SpeculationRules != "" {
+		// Must be another resource, not itself
+		if resource.SpeculationRules == path {
+			return false
+		}
 		if _, exists := d.Resources[resource.SpeculationRules]; !exists {
 			return false
 		}
