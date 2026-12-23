@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"strings"
 
 	"github.com/hyphacoop/cbor/v2"
 	"lukechampine.com/blake3"
@@ -55,6 +56,10 @@ var (
 	// The encoding referred to by "base32" or "b".
 	// "RFC4648 case-insensitive - no padding"
 	multibaseBase32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+
+	// finalBase32Chars are the base32 characters whose lowest 2 bits are zero.
+	// These are the only ones that can end a CID string.
+	finalBase32Chars = "aeimquy4"
 
 	// EmptyCid is a raw SHA-256 CID that represents no data.
 	// Its digest is the SHA-256 hash of the empty byte string "".
@@ -182,6 +187,12 @@ func NewCidFromString(s string) (Cid, error) {
 	b, err := multibaseBase32.DecodeString(s[1:])
 	if err != nil {
 		return Cid{}, &ForbiddenCidError{err.Error()}
+	}
+	// The 58 base32 characters hold 290 bits, but a CID is only 288. The decoder ignores the
+	// 2 extra bits at the end, so make sure they're zero. Otherwise multiple strings would
+	// be valid for the same CID.
+	if !strings.ContainsRune(finalBase32Chars, rune(s[len(s)-1])) {
+		return Cid{}, &ForbiddenCidError{"non-zero trailing bits in base32"}
 	}
 	return NewCidFromBytes(b)
 }
