@@ -101,43 +101,206 @@ func cidGenerator() *rapid.Generator[cid.Cid] {
 	})
 }
 
-// TestMASLHeaderCaseInsensitive tests that CBOR-encoded MASL documents
-// with non-lowercase HTTP header field names can still be unmarshaled correctly.
-// The CBOR decoder should handle case-insensitive matching for struct fields.
-//
-// https://github.com/darobin/dasl.ing/commit/d941466c1041bb1b48b0651a0b6594e48862e357
-func TestMASLHeaderCaseInsensitive(t *testing.T) {
-	testCid := cid.HashBytes([]byte("test content"))
-
-	cborMap := map[string]any{
-		"src":              testCid,
-		"Content-Type":     "text/html", // Mixed case instead of "content-type"
-		"Content-Encoding": "gzip",
-		"Content-Language": "en",
-	}
-
-	cborData, err := drisl.Marshal(cborMap)
+// decodeDocument encodes the map as DRISL and decodes that into a Document.
+func decodeDocument(t *testing.T, m map[string]any) masl.Document {
+	t.Helper()
+	data, err := drisl.Marshal(m)
 	if err != nil {
 		t.Fatalf("failed to marshal map: %v", err)
 	}
+	var doc masl.Document
+	if err := drisl.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("failed to unmarshal document: %v", err)
+	}
+	return doc
+}
 
-	var resource masl.Resource
-	err = drisl.Unmarshal(cborData, &resource)
+// TestMASLHeaderCaseSensitive tests that HTTP headers that aren't lowercase are not
+// recognized as headers.
+//
+// https://github.com/darobin/dasl.ing/commit/d941466c1041bb1b48b0651a0b6594e48862e357
+func TestMASLHeaderCaseSensitive(t *testing.T) {
+	doc := decodeDocument(t, map[string]any{
+		"src":              cid.HashBytes([]byte("test")),
+		"Content-Type":     "text/evil",
+		"content-type":     "text/html",
+		"Content-Language": "en",
+		"resources": map[string]any{
+			"/": map[string]any{
+				"src":          cid.HashBytes([]byte("test")),
+				"Content-Type": "text/evil",
+			},
+		},
+	})
+	if doc.ContentType != "text/html" {
+		t.Errorf("got ContentType %q, want text/html", doc.ContentType)
+	}
+	if doc.ContentLanguage != "" {
+		t.Errorf("got ContentLanguage %q, want it to be empty", doc.ContentLanguage)
+	}
+	if got := doc.Resources["/"].ContentType; got != "" {
+		t.Errorf("got resource ContentType %q, want it to be empty", got)
+	}
+	if doc.Attributes["Content-Type"] != "text/evil" {
+		t.Errorf("unknown attributes not preserved: %v", doc.Attributes)
+	}
+}
+
+func TestMASLContentEncodingIgnored(t *testing.T) {
+	resource := map[string]any{
+		"src":              cid.HashBytes([]byte("test")),
+		"content-encoding": "gzip",
+	}
+	doc := decodeDocument(t, map[string]any{
+		"content-encoding": "gzip",
+		"resources":        map[string]any{"/": resource},
+	})
+	if _, ok := doc.Attributes["content-encoding"]; ok {
+		t.Error("content-encoding kept on document")
+	}
+	if _, ok := doc.Resources["/"].Attributes["content-encoding"]; ok {
+		t.Error("content-encoding kept on resource")
+	}
+}
+
+func TestMASLSourcemapIgnored(t *testing.T) {
+	src := cid.HashBytes([]byte("test"))
+	doc := decodeDocument(t, map[string]any{
+		"resources": map[string]any{
+			"/good.js":     map[string]any{"src": src, "sourcemap": "/good.js.map"},
+			"/good.js.map": map[string]any{"src": src},
+			"/bad.js":      map[string]any{"src": src, "sourcemap": "/missing.map"},
+			"/self.js":     map[string]any{"src": src, "sourcemap": "/self.js"},
+		},
+	})
+	for path, want := range map[string]string{
+		"/good.js": "/good.js.map",
+		"/bad.js":  "",
+		"/self.js": "",
+	} {
+		if got := doc.Resources[path].Sourcemap; got != want {
+			t.Errorf("%s: got Sourcemap %q, want %q", path, got, want)
+		}
+	}
+	if !doc.Valid() {
+		t.Error("document should be valid")
+	}
+}
+
+func TestMASLEmptyRoots(t *testing.T) {
+	data, err := drisl.Marshal(masl.Document{Version: 1, Roots: []cid.Cid{}})
 	if err != nil {
-		t.Fatalf("failed to unmarshal CBOR into MASL resource: %v", err)
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := drisl.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	if roots, ok := m["roots"].([]any); !ok || len(roots) != 0 {
+		t.Errorf("got roots %#v, want empty array", m["roots"])
 	}
 
-	// Verify the fields were properly unmarshaled despite case differences
-	if resource.ContentType != "text/html" {
-		t.Errorf("expected ContentType 'text/html', got %q", resource.ContentType)
+	var doc masl.Document
+	if err := drisl.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
 	}
-	if resource.ContentEncoding != "gzip" {
-		t.Errorf("expected ContentEncoding 'gzip', got %q", resource.ContentEncoding)
+	if doc.Roots == nil || !doc.Valid() {
+		t.Errorf("empty roots not preserved by decoding: %+v", doc)
 	}
-	if resource.ContentLanguage != "en" {
-		t.Errorf("expected ContentLanguage 'en', got %q", resource.ContentLanguage)
+}
+
+func TestMASLDecodedValidity(t *testing.T) {
+	src := cid.HashBytes([]byte("test"))
+	tests := []struct {
+		name string
+		in   map[string]any
+		want bool
+	}{
+		{"null resource", map[string]any{"resources": map[string]any{"/": nil}}, false},
+		{"version 0", map[string]any{"src": src, "version": 0, "roots": []any{}}, false},
+		{"version 1", map[string]any{"src": src, "version": 1, "roots": []any{}}, true},
+		{"version without roots", map[string]any{"src": src, "version": 1}, false},
+		{"no version", map[string]any{"src": src}, true},
 	}
-	if !resource.Src.Equal(testCid) {
-		t.Errorf("expected Src to match testCid")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := decodeDocument(t, tt.in)
+			if got := doc.Valid(); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestMASLAllFields tests that every field survives a roundtrip. It exists to catch fields
+// that were added to Document or Resource, but not to the UnmarshalCBOR code.
+func TestMASLAllFields(t *testing.T) {
+	src := cid.HashBytes([]byte("test"))
+	newResource := func() masl.Resource {
+		return masl.Resource{
+			Src:                   src,
+			Name:                  "name",
+			ContentType:           "text/html",
+			ContentDisposition:    "inline",
+			ContentLanguage:       "en",
+			ContentSecurityPolicy: "default-src 'self'",
+			Link:                  "</>; rel=preload",
+			PermissionsPolicy:     "camera=()",
+			ReferrerPolicy:        "no-referrer",
+			ServiceWorkerAllowed:  "/",
+			Sourcemap:             "/other",
+			SpeculationRules:      "/other",
+			SupportsLoadingMode:   "credentialed-prerender",
+			XContentTypeOptions:   "nosniff",
+			BackgroundColor:       "#fff",
+			Categories:            []string{"games"},
+			Description:           "description",
+			Icons:                 []masl.Icon{{Src: "/other", Sizes: "1x1", Purpose: "any"}},
+			ID:                    "id",
+			Screenshots: []masl.Screenshot{{
+				Src: "/other", Sizes: "1x1", Label: "label", FormFactor: "wide", Platform: "ios",
+			}},
+			ShortName:  "short",
+			ThemeColor: "#000",
+			Attributes: map[string]any{"custom": "value"},
+		}
+	}
+
+	resource := newResource()
+	doc := masl.Document{
+		Resource: newResource(),
+		Resources: map[string]*masl.Resource{
+			"/":      &resource,
+			"/other": {Src: src, Attributes: map[string]any{}},
+		},
+		Version: 1,
+		Roots:   []cid.Cid{src},
+		Type:    "ing.dasl.masl",
+		Prev:    src,
+	}
+
+	// Make sure new fields get added to this test
+	for _, v := range []any{doc, resource, resource.Icons[0], resource.Screenshots[0]} {
+		rv := reflect.ValueOf(v)
+		for i := range rv.NumField() {
+			if f := rv.Type().Field(i); f.IsExported() && rv.Field(i).IsZero() {
+				t.Errorf("%s.%s is not set in this test", rv.Type(), f.Name)
+			}
+		}
+	}
+
+	data, err := drisl.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got masl.Document
+	if err := drisl.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	// The sourcemap of the document itself is always removed by decoding
+	doc.Sourcemap = ""
+	if !reflect.DeepEqual(doc, got) {
+		t.Errorf("documents not equal after roundtrip:\ngot:  %+v\nwant: %+v", got, doc)
 	}
 }

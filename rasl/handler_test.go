@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/hyphacoop/go-dasl/cid"
+	"github.com/hyphacoop/go-dasl/drisl"
 	"github.com/hyphacoop/go-dasl/rasl"
 )
 
@@ -203,5 +204,56 @@ func TestDirectoryHandler_NotFound(t *testing.T) {
 
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("Expected status %d, got %d", http.StatusNotFound, w.Code)
+	}
+}
+
+func TestHandlers_DrislCid(t *testing.T) {
+	testData, err := drisl.Marshal("hello world")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha256Cid, err := drisl.CidForValue("hello world")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blake3Cid, err := cid.NewCidFromInfo(
+		cid.CodecDrisl, cid.HashTypeBlake3, cid.HashBytesBlake3(testData).Digest(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []cid.Cid{sha256Cid, blake3Cid} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, c.String()), testData, 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		tests := []struct {
+			name     string
+			handler  http.Handler
+			wantCode int
+		}{
+			{"redirect", rasl.RedirectHandler(map[string]string{c.String(): "/target"}), http.StatusTemporaryRedirect},
+			{"func", rasl.FuncHandler(func(got cid.Cid) (io.Reader, error) {
+				if !got.Equal(c) {
+					return nil, nil
+				}
+				return bytes.NewReader(testData), nil
+			}), http.StatusOK},
+			{"cid directory", rasl.CidDirectoryHandler(dir), http.StatusOK},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name+" "+c.String(), func(t *testing.T) {
+				w := httptest.NewRecorder()
+				tt.handler.ServeHTTP(w, httptest.NewRequest("GET", "/.well-known/rasl/"+c.String(), nil))
+				if w.Code != tt.wantCode {
+					t.Fatalf("got status %d, want %d", w.Code, tt.wantCode)
+				}
+				if w.Code == http.StatusOK && !bytes.Equal(w.Body.Bytes(), testData) {
+					t.Errorf("got body %x, want %x", w.Body.Bytes(), testData)
+				}
+			})
+		}
 	}
 }

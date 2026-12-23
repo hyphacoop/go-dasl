@@ -260,6 +260,10 @@ type DecOptions struct {
 	// DisallowUnknownFields causes an error to be returned when the destination
 	// is a Go struct which doesn't have a field matching a key in the provided CBOR map.
 	DisallowUnknownFields bool
+
+	// CaseSensitiveFields only matches map keys to Go struct fields when the name is
+	// exactly equal. By default a case-insensitive match is used as a fallback.
+	CaseSensitiveFields bool
 }
 
 // DecMode is the main interface for decoding.
@@ -289,6 +293,10 @@ func (opts DecOptions) DecMode() (DecMode, error) {
 	if opts.DisallowUnknownFields {
 		extra = cbor.ExtraDecErrorUnknownField
 	}
+	fieldMatching := cbor.FieldNameMatchingPreferCaseSensitive
+	if opts.CaseSensitiveFields {
+		fieldMatching = cbor.FieldNameMatchingCaseSensitive
+	}
 	do := cbor.DecOptions{
 		// All these options combine to form valid DRISL decoding.
 		DupMapKey:          cbor.DupMapKeyEnforcedAPF,
@@ -313,6 +321,7 @@ func (opts DecOptions) DecMode() (DecMode, error) {
 		NoFloats:           opts.NoFloats,
 		NoNegativeZero:     true,
 		ExtraReturnErrors:  extra,
+		FieldNameMatching:  fieldMatching,
 	}
 	if opts.UseRawCid {
 		return do.DecModeWithSharedTags(rawCidTag)

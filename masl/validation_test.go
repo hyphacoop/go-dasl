@@ -288,18 +288,38 @@ func TestInvalidDocuments(t *testing.T) {
 		}
 	})
 
-	t.Run("sourcemap referencing non-existent resource should be invalid", func(t *testing.T) {
+	t.Run("sourcemap referencing non-existent resource should be ignored", func(t *testing.T) {
 		doc := &masl.Document{
 			Resources: map[string]*masl.Resource{
 				"/app.js": {
 					Src:       cid.HashBytes([]byte("javascript")),
-					Sourcemap: "/app.js.map", // MUST reference existing resource
+					Sourcemap: "/app.js.map", // Ignored, does not exist
 				},
 			},
 		}
 
+		if !doc.Valid() {
+			t.Fatal("expected document with sourcemap referencing non-existent resource to be valid")
+		}
+	})
+
+	t.Run("bundle icon or screenshot without src should be invalid", func(t *testing.T) {
+		newDoc := func() *masl.Document {
+			return &masl.Document{
+				Resources: map[string]*masl.Resource{
+					"/": {Src: cid.HashBytes([]byte("index"))},
+				},
+			}
+		}
+		doc := newDoc()
+		doc.Icons = []masl.Icon{{Sizes: "1x1"}}
 		if doc.Valid() {
-			t.Fatal("expected document with sourcemap referencing non-existent resource to be invalid")
+			t.Error("expected document with icon without src to be invalid")
+		}
+		doc = newDoc()
+		doc.Screenshots = []masl.Screenshot{{Sizes: "1x1"}}
+		if doc.Valid() {
+			t.Error("expected document with screenshot without src to be invalid")
 		}
 	})
 

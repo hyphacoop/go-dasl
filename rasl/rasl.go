@@ -35,13 +35,16 @@ type URL struct {
 }
 
 // Parse parses out the information from a RASL URL, if it's valid.
+//
+// Invalid hints are ignored.
 func Parse(rawUrl string) (*URL, error) {
-	if !strings.HasPrefix(rawUrl, "rasl://") {
-		return nil, errors.New("invalid scheme")
-	}
 	u, err := url.Parse(rawUrl)
 	if err != nil {
 		return nil, err
+	}
+	// Schemes are case-insensitive, url.Parse has lowercased it
+	if u.Scheme != "rasl" {
+		return nil, errors.New("invalid scheme")
 	}
 	// Validate
 	if u.User != nil {
@@ -58,30 +61,12 @@ func Parse(rawUrl string) (*URL, error) {
 		return nil, err
 	}
 
-	// Extract hints
-	// URL must be valid
-	query, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return nil, err
-	}
-	if !query.Has("hint") {
-		// No hints, which is allowed
-		return &ru, nil
-	}
-
-	hints := make([]string, 0)
-	for _, hint := range query["hint"] {
+	// Query drops malformed elements instead of failing
+	for _, hint := range u.Query()["hint"] {
 		// Required to ignore invalid hints
-		if hint == "" {
-			continue
+		if validHost(hint) {
+			ru.Hints = append(ru.Hints, hint)
 		}
-		_, err = parseHost(hint)
-		if err == nil {
-			hints = append(hints, hint)
-		}
-	}
-	if len(hints) > 0 {
-		ru.Hints = hints
 	}
 	return &ru, nil
 }

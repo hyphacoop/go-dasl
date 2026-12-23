@@ -17,6 +17,14 @@ import (
 	"lukechampine.com/blake3"
 )
 
+// hasCidPath reports whether the request path looks like a RASL request for a DASL CID.
+// The CID is not fully validated.
+func hasCidPath(r *http.Request) bool {
+	// The start of a CID string depends on the codec
+	return strings.HasPrefix(r.URL.Path, "/.well-known/rasl/bafkr") || // Raw
+		strings.HasPrefix(r.URL.Path, "/.well-known/rasl/bafyr") // DRISL
+}
+
 // RedirectHandler takes RASL requests and redirects them based on the map.
 //
 // redirects is a map of CIDs to redirect URLs or paths.
@@ -30,7 +38,7 @@ func RedirectHandler(redirects map[string]string) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !strings.HasPrefix(r.URL.Path, "/.well-known/rasl/bafkr") {
+		if !hasCidPath(r) {
 			http.NotFound(w, r)
 			return
 		}
@@ -66,7 +74,7 @@ func FuncHandler(f func(cid.Cid) (io.Reader, error)) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !strings.HasPrefix(r.URL.Path, "/.well-known/rasl/bafkr") {
+		if !hasCidPath(r) {
 			http.NotFound(w, r)
 			return
 		}
@@ -117,7 +125,7 @@ func CidDirectoryHandler(dir string) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !strings.HasPrefix(r.URL.Path, "/.well-known/rasl/bafkr") {
+		if !hasCidPath(r) {
 			http.NotFound(w, r)
 			return
 		}
@@ -282,6 +290,7 @@ outer:
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
+		// Only raw CIDs are created above
 		if !strings.HasPrefix(r.URL.Path, "/.well-known/rasl/bafkr") {
 			http.NotFound(w, r)
 			return

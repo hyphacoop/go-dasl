@@ -140,7 +140,7 @@ even in minor versions.
 
 ## Funding
 
-Development and maintenance of this library is funded by [IPFS](https://ipfs.tech)
+Initial development and maintenance of this library was funded by [IPFS](https://ipfs.tech)
 via the [Open Impact Foundation](https://openimpact.foundation/).
 Work is performed by [Hypha](https://hypha.coop/).
 

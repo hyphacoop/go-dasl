@@ -51,8 +51,9 @@ Bundle-mode document with multiple resources:
 
 MASL defines several categories of well-known attributes:
 
-HTTP Response Headers: ContentType, ContentEncoding, ContentLanguage, etc.
-These map to standard HTTP headers for web content delivery.
+HTTP Response Headers: ContentType, ContentLanguage, etc.
+These map to standard HTTP headers for web content delivery. Names are case-sensitive and
+must be lowercase, a header with any other casing is treated as an unknown attribute.
 
 Web App Manifest: Name, Icons, Screenshots, BackgroundColor, etc.
 These enable Progressive Web App (PWA) metadata.
@@ -66,12 +67,12 @@ Compatibility Fields:
 # Validation
 
 Documents can be validated using the Valid() method, which checks:
-  - CAR version must be 0 or 1
+  - CAR version must be 1 if present, and requires roots (which can be empty)
   - AT type must be empty or "ing.dasl.masl"
   - Bundle mode: resource paths must start with "/"
   - Bundle mode: all resources must have Src CID
-  - Bundle mode: sourcemap/speculation-rules must reference existing resources
-  - Bundle mode: icon/screenshot src must reference existing resources
+  - Bundle mode: speculation-rules must reference existing resources
+  - Bundle mode: icon/screenshot src is required and must reference existing resources
   - Single mode: icons/screenshots cannot have src references
 
 # Encoding
@@ -79,6 +80,11 @@ Documents can be validated using the Valid() method, which checks:
 MASL documents are encoded using DRISL (dag-cbor). All fields use omitempty
 or omitzero to minimize encoding size. Unknown attributes are stored in the
 Attributes map and preserved during roundtrip encoding.
+
+There are two exceptions, as MASL requires these headers to be ignored. They are removed
+when decoding, so re-encoding such a document changes its CID:
+  - content-encoding, which MASL doesn't support
+  - sourcemap, if it doesn't reference another resource in the document
 */
 package masl
 
@@ -86,7 +92,29 @@ import (
 	"strings"
 
 	"github.com/hyphacoop/go-dasl/cid"
+	"github.com/hyphacoop/go-dasl/drisl"
 )
+
+// decMode is used for decoding inside of UnmarshalCBOR.
+var decMode drisl.DecMode
+
+func init() {
+	var err error
+	decMode, err = drisl.DecOptions{
+		// MASL requires ignoring HTTP headers that aren't lowercase
+		CaseSensitiveFields: true,
+		// Use the highest limits possible. The decoder that calls UnmarshalCBOR has
+		// already checked all the data against its own limits, which might have been
+		// raised by the user. UnmarshalCBOR can't know what they are, so any lower
+		// limits here could reject documents the user has chosen to allow.
+		MaxNestedLevels:  65535,
+		MaxArrayElements: 2147483647,
+		MaxMapPairs:      2147483647,
+	}.DecMode()
+	if err != nil {
+		panic(err)
+	}
+}
 
 // Icon represents an icon entry in a Web App Manifest.
 //
@@ -131,7 +159,6 @@ type Screenshot struct {
 // HTTP response headers map to standard web headers and control how the
 // resource should be served and processed:
 //   - ContentType: MIME type (e.g., "text/html", "application/javascript")
-//   - ContentEncoding: Compression format (e.g., "gzip", "br")
 //   - ContentLanguage: Language code (e.g., "en", "fr")
 //   - ContentSecurityPolicy: CSP directives for security
 //   - Sourcemap: Path to source map file (must reference existing resource in bundle)
@@ -155,7 +182,6 @@ type Resource struct {
 	// HTTP response headers
 	ContentType           string `cbor:"content-type,omitempty"`
 	ContentDisposition    string `cbor:"content-disposition,omitempty"`
-	ContentEncoding       string `cbor:"content-encoding,omitempty"`
 	ContentLanguage       string `cbor:"content-language,omitempty"`
 	ContentSecurityPolicy string `cbor:"content-security-policy,omitempty"`
 	Link                  string `cbor:"link,omitempty"`
@@ -178,6 +204,26 @@ type Resource struct {
 	ThemeColor      string       `cbor:"theme_color,omitempty"`
 
 	Attributes map[string]any `cbor:",unknown"`
+}
+
+// plainResource has the same fields as Resource, but no methods.
+//
+// Resource.UnmarshalCBOR decodes into this type. If it decoded into a Resource, the
+// decoder would call Resource.UnmarshalCBOR again, recursing forever.
+type plainResource Resource
+
+// UnmarshalCBOR fulfills the drisl.Unmarshaler interface.
+//
+// Use drisl.Unmarshal instead of calling this directly, otherwise there are effectively
+// no limits on nesting or the size of arrays and maps.
+func (r *Resource) UnmarshalCBOR(b []byte) error {
+	res := plainResource(*r)
+	if err := decMode.Unmarshal(b, &res); err != nil {
+		return err
+	}
+	delete(res.Attributes, "content-encoding")
+	*r = Resource(res)
+	return nil
 }
 
 // Document represents a MASL document, which can operate in single mode or bundle mode.
@@ -215,8 +261,9 @@ type Resource struct {
 // Additional document-level fields support versioning and ecosystem compatibility:
 //
 // CAR Compatibility (Version, Roots):
-//   - Version: CAR format version (must be 0 or 1)
-//   - Roots: Root CIDs for CAR files
+//   - Version: CAR format version (must be 1, or 0 to omit it)
+//   - Roots: Root CIDs for CAR files. Omitted if nil, but not if empty. CAR requires
+//     this field, so set it to []cid.Cid{} if there are no roots.
 //
 // AT Protocol Compatibility (Type):
 //   - Type: AT Protocol type identifier (typically "ing.dasl.masl")
@@ -232,13 +279,76 @@ type Document struct {
 
 	// CAR compatibility fields
 	Version int       `cbor:"version,omitempty"`
-	Roots   []cid.Cid `cbor:"roots,omitempty"`
+	Roots   []cid.Cid `cbor:"roots,omitzero"`
 
 	// AT Protocol compatibility fields
 	Type string `cbor:"$type,omitempty"`
 
 	// Versioning fields
 	Prev cid.Cid `cbor:"prev,omitzero"`
+
+	// hadZeroVersion is true if the decoded document contained "version": 0.
+	// This is invalid, but can't be told apart from an absent version otherwise.
+	hadZeroVersion bool
+}
+
+// plainDocument has the same fields as Document, but no methods. It exists for the same
+// reason as plainResource.
+//
+// It can't be defined as "type plainDocument Document", because that would still embed
+// Resource and so inherit its UnmarshalCBOR method. The decoder would call that, and
+// only the Resource fields would be decoded.
+//
+// Any field added to Document must also be added here and in Document.UnmarshalCBOR.
+type plainDocument struct {
+	plainResource
+	Resources map[string]*Resource `cbor:"resources"`
+	Version   *int                 `cbor:"version"`
+	Roots     []cid.Cid            `cbor:"roots"`
+	Type      string               `cbor:"$type"`
+	Prev      cid.Cid              `cbor:"prev"`
+}
+
+// UnmarshalCBOR fulfills the drisl.Unmarshaler interface.
+//
+// Use drisl.Unmarshal instead of calling this directly, otherwise there are effectively
+// no limits on nesting or the size of arrays and maps.
+func (d *Document) UnmarshalCBOR(b []byte) error {
+	doc := plainDocument{
+		plainResource: plainResource(d.Resource),
+		Resources:     d.Resources,
+		Roots:         d.Roots,
+		Type:          d.Type,
+		Prev:          d.Prev,
+	}
+	if err := decMode.Unmarshal(b, &doc); err != nil {
+		return err
+	}
+	delete(doc.Attributes, "content-encoding")
+
+	// A sourcemap is only allowed to point to another resource. That's never possible
+	// for the root of the document.
+	doc.Sourcemap = ""
+	for path, resource := range doc.Resources {
+		if resource == nil {
+			continue
+		}
+		if _, exists := doc.Resources[resource.Sourcemap]; !exists || resource.Sourcemap == path {
+			resource.Sourcemap = ""
+		}
+	}
+
+	d.Resource = Resource(doc.plainResource)
+	d.Resources = doc.Resources
+	d.Roots = doc.Roots
+	d.Type = doc.Type
+	d.Prev = doc.Prev
+	d.hadZeroVersion = false
+	if doc.Version != nil {
+		d.Version = *doc.Version
+		d.hadZeroVersion = *doc.Version == 0
+	}
+	return nil
 }
 
 // IsBundle returns true if this document operates in bundle mode.
@@ -265,7 +375,8 @@ func (d *Document) IsBundle() bool {
 // Validation checks depend on document mode (single vs bundle) and include:
 //
 // CAR Compatibility:
-//   - Version must be 0 or 1 (if specified)
+//   - Version must be 1 (if specified)
+//   - Roots must not be nil if Version is specified, but it can be empty
 //
 // AT Protocol Compatibility:
 //   - Type must be empty or "ing.dasl.masl" (if specified)
@@ -274,21 +385,32 @@ func (d *Document) IsBundle() bool {
 //   - All resource paths must start with "/"
 //   - All resource paths must be non-empty
 //   - All resources must have a defined Src CID
-//   - Sourcemap fields must reference existing resources in the Resources map
 //   - SpeculationRules fields must reference existing resources in the Resources map
-//   - Icon Src fields must reference existing resources in the Resources map
-//   - Screenshot Src fields must reference existing resources in the Resources map
+//   - Icon Src fields are required and must reference existing resources in the Resources map
+//   - Screenshot Src fields are required and must reference existing resources in the Resources map
 //
 // Single Mode Validation:
 //   - Icon Src fields must be empty (no Resources map to reference)
 //   - Screenshot Src fields must be empty (no Resources map to reference)
+//
+// A Sourcemap that doesn't reference an existing resource does not make the document
+// invalid, but it must be ignored. Decoding a document already removes these.
 //
 // Returns true if the document is valid according to all applicable rules,
 // false otherwise. This method does not return specific validation errors;
 // it is intended for quick validity checks.
 func (d *Document) Valid() bool {
 	// Validate CAR compatibility fields
-	if d.Version != 0 && d.Version != 1 {
+	switch d.Version {
+	case 0:
+		if d.hadZeroVersion {
+			return false
+		}
+	case 1:
+		if d.Roots == nil {
+			return false
+		}
+	default:
 		return false
 	}
 
@@ -318,7 +440,7 @@ func (d *Document) validateBundle() bool {
 		}
 
 		// Resources MUST have a src field
-		if !resource.Src.Defined() {
+		if resource == nil || !resource.Src.Defined() {
 			return false
 		}
 
@@ -351,13 +473,6 @@ func (d *Document) validateSingle() bool {
 }
 
 func (d *Document) validateResourceReferences(resource *Resource) bool {
-	// Validate sourcemap references
-	if resource.Sourcemap != "" {
-		if _, exists := d.Resources[resource.Sourcemap]; !exists {
-			return false
-		}
-	}
-
 	// Validate speculation-rules references
 	if resource.SpeculationRules != "" {
 		if _, exists := d.Resources[resource.SpeculationRules]; !exists {
@@ -371,19 +486,21 @@ func (d *Document) validateResourceReferences(resource *Resource) bool {
 func (d *Document) validateAppManifestReferences() bool {
 	// Validate icon references
 	for _, icon := range d.Icons {
-		if icon.Src != "" {
-			if _, exists := d.Resources[icon.Src]; !exists {
-				return false
-			}
+		if icon.Src == "" {
+			return false
+		}
+		if _, exists := d.Resources[icon.Src]; !exists {
+			return false
 		}
 	}
 
 	// Validate screenshot references
 	for _, screenshot := range d.Screenshots {
-		if screenshot.Src != "" {
-			if _, exists := d.Resources[screenshot.Src]; !exists {
-				return false
-			}
+		if screenshot.Src == "" {
+			return false
+		}
+		if _, exists := d.Resources[screenshot.Src]; !exists {
+			return false
 		}
 	}
 

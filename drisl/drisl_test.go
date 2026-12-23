@@ -598,3 +598,55 @@ func TestDecoder(t *testing.T) {
 		t.Errorf("Decode(0x01) = %v, %v", v, err)
 	}
 }
+
+func TestFieldCaseSensitive(t *testing.T) {
+	type fields struct {
+		Upper int `cbor:"UPPER"`
+		Lower int `cbor:"lower"`
+		Mixed int `cbor:"mIxEd"`
+	}
+
+	// DisallowUnknownFields causes an error for keys that don't match a field
+	insensitive, err := drisl.DecOptions{DisallowUnknownFields: true}.DecMode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sensitive, err := drisl.DecOptions{
+		DisallowUnknownFields: true,
+		CaseSensitiveFields:   true,
+	}.DecMode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		in    map[string]int
+		want  fields
+		exact bool
+	}{
+		{map[string]int{"UPPER": 1, "lower": 2, "mIxEd": 3}, fields{1, 2, 3}, true},
+		{map[string]int{"Upper": 1}, fields{Upper: 1}, false},
+		{map[string]int{"Lower": 1}, fields{Lower: 1}, false},
+		{map[string]int{"Mixed": 1}, fields{Mixed: 1}, false},
+	}
+	for _, tt := range tests {
+		b, err := drisl.Marshal(tt.in)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var v fields
+		if err := insensitive.Unmarshal(b, &v); err != nil || v != tt.want {
+			t.Errorf("default: Unmarshal(%v) = %+v, %v - want %+v", tt.in, v, err, tt.want)
+		}
+
+		v = fields{}
+		err = sensitive.Unmarshal(b, &v)
+		if tt.exact && (err != nil || v != tt.want) {
+			t.Errorf("case-sensitive: Unmarshal(%v) = %+v, %v - want %+v", tt.in, v, err, tt.want)
+		}
+		if !tt.exact && err == nil {
+			t.Errorf("case-sensitive: Unmarshal(%v) = %+v - want error", tt.in, v)
+		}
+	}
+}

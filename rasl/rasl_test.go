@@ -1,6 +1,7 @@
 package rasl_test
 
 import (
+	"net/url"
 	"reflect"
 	"testing"
 
@@ -76,6 +77,25 @@ var parseTests = []struct {
 		},
 		"rasl://bafkreifn5yxi7nkftsn46b6x26grda57ict7md2xuvfbsgkiahe2e7vnq4/",
 	},
+	{
+		"uppercase scheme",
+		"RASL://bafkreifn5yxi7nkftsn46b6x26grda57ict7md2xuvfbsgkiahe2e7vnq4/",
+		&rasl.URL{
+			Cid:  cid.MustNewCidFromString("bafkreifn5yxi7nkftsn46b6x26grda57ict7md2xuvfbsgkiahe2e7vnq4"),
+			Path: "/",
+		},
+		"rasl://bafkreifn5yxi7nkftsn46b6x26grda57ict7md2xuvfbsgkiahe2e7vnq4/",
+	},
+	{
+		"malformed query elements are ignored",
+		"rasl://bafkreifn5yxi7nkftsn46b6x26grda57ict7md2xuvfbsgkiahe2e7vnq4/?hint=%zz&a;b&hint=a.com",
+		&rasl.URL{
+			Cid:   cid.MustNewCidFromString("bafkreifn5yxi7nkftsn46b6x26grda57ict7md2xuvfbsgkiahe2e7vnq4"),
+			Hints: []string{"a.com"},
+			Path:  "/",
+		},
+		"rasl://bafkreifn5yxi7nkftsn46b6x26grda57ict7md2xuvfbsgkiahe2e7vnq4/?hint=a.com",
+	},
 }
 
 func TestParse(t *testing.T) {
@@ -100,6 +120,10 @@ var badParseTests = []struct {
 		"port",
 		"rasl://bafkreifn5yxi7nkftsn46b6x26grda57ict7md2xuvfbsgkiahe2e7vnq4:80",
 	},
+	{
+		"fragment",
+		"rasl://bafkreifn5yxi7nkftsn46b6x26grda57ict7md2xuvfbsgkiahe2e7vnq4/#foo",
+	},
 }
 
 func TestParseBad(t *testing.T) {
@@ -108,6 +132,53 @@ func TestParseBad(t *testing.T) {
 			u, err := rasl.Parse(tt.in)
 			if err == nil {
 				t.Errorf("Parse(%s) = %#v - want error", tt.in, u)
+			}
+		})
+	}
+}
+
+func TestParseHintValidation(t *testing.T) {
+	tests := []struct {
+		hint  string
+		valid bool
+	}{
+		{"example.com", true},
+		{"example.com.", true},
+		{"localhost:8080", true},
+		{"example.com:", true},
+		{"xn--bcher-kva.example", true},
+		{"bücher.example", true},
+		{"3com.example", true},
+		{"[2001:db8::1]:443", true},
+
+		{"", false},
+		{".", false},
+		{"a..com", false},
+		{"-a.com", false},
+		{"a<b", false},
+		{"\"x\"", false},
+		{"a b", false},
+		{"a_b.com", false},
+		{"a.com/path", false},
+		{"user@a.com", false},
+		{"a.com:99999", false},
+		{"a.com:x", false},
+		{"[zz]", false},
+		{"[::1", false},
+		{"[::1]x", false},
+		{"[1.2.3.4]", false},
+		{"[fe80::1%25en0]", false},
+		{"::1", false},
+		{"\xff.com", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.hint, func(t *testing.T) {
+			u, err := rasl.Parse("rasl://bafkreifn5yxi7nkftsn46b6x26grda57ict7md2xuvfbsgkiahe2e7vnq4/?hint=" + url.QueryEscape(tt.hint))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(u.Hints) == 1 && u.Hints[0] == tt.hint; got != tt.valid {
+				t.Errorf("got hints %q, want valid = %v", u.Hints, tt.valid)
 			}
 		})
 	}
